@@ -50,9 +50,9 @@ export function FieldTripIntake({ onClose }: { onClose: () => void }) {
       reason: '체험학습',
       startDate: start,
       endDate: status === '결석' ? endDate : start,
-      fieldTrip: singleDay
-        ? { abroad, guardianAccompanied: guardian }
-        : { abroad, guardianAccompanied: guardian, startPM, endAM },
+      fieldTrip: { abroad, guardianAccompanied: guardian },
+      ...(!singleDay && startPM ? { startPM } : {}),
+      ...(!singleDay && endAM ? { endAM } : {}),
       ...(useLate ? { lateUntil } : {}),
       ...(useLeave ? { leaveFrom } : {}),
       docs,

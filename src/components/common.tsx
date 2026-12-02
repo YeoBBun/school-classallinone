@@ -3,7 +3,7 @@ import { KIND_SHORT, type AttendanceRecord, type Kind, type Status, type Student
 import { Icon } from './icons';
 import { countSchoolDays, formatKo, type HolidayIndex } from '../domain/calendar';
 import { periodNote } from '../domain/neis';
-import { statusOn } from '../domain/rules';
+import { endsAM, halfDays, startsPM, statusOn } from '../domain/rules';
 
 const modalStack: object[] = [];
 
@@ -42,12 +42,23 @@ export function kindClass(kind: Kind): string {
   return { 출석인정: 'k-approved', 질병: 'k-ill', 미인정: 'k-unexcused', 기타: 'k-etc' }[kind];
 }
 
-/** 예: "인정(체험학습) 결석" */
+/** 예: "인정(체험학습)", "질병" */
+export function kindLabel(r: Pick<AttendanceRecord, 'kind' | 'reason'>): string {
+  return r.kind === '출석인정' && r.reason ? `인정(${r.reason})` : KIND_SHORT[r.kind];
+}
+
+/** 예: "인정(체험학습) 결석", "질병 결석 (첫날 조퇴)" */
 export function recordTitle(r: AttendanceRecord): string {
-  const kind = r.kind === '출석인정' && r.reason ? `인정(${r.reason})` : KIND_SHORT[r.kind];
+  const kind = kindLabel(r);
   const periods = r.status === '결과' && r.periods?.length ? ` ${r.periods.join('·')}교시` : '';
-  const halves = r.fieldTrip && r.status === '결석' && r.startDate !== r.endDate
-    ? [r.fieldTrip.startPM && '첫날 오후부터', r.fieldTrip.endAM && '마지막 날 오전까지'].filter(Boolean).join('·')
+  const trip = r.kind === '출석인정' && r.reason === '체험학습';
+  const halves = halfDays(r).length
+    ? [
+        startsPM(r) && (trip ? '첫날 오후부터' : '첫날 조퇴'),
+        endsAM(r) && (trip ? '마지막 날 오전까지' : '마지막 날 지각'),
+      ]
+        .filter(Boolean)
+        .join('·')
     : '';
   return `${kind} ${r.status}${periods}${halves ? ` (${halves})` : ''}`;
 }

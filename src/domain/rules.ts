@@ -41,13 +41,21 @@ export interface DocContext {
 
 const NO_CONTEXT: DocContext = { holidays: new Map(), exams: [] };
 
-export type DocInput = Pick<AttendanceRecord, 'status' | 'kind' | 'reason' | 'startDate' | 'endDate'>;
+export type DocInput = Pick<AttendanceRecord, 'status' | 'kind' | 'reason' | 'startDate' | 'endDate'> &
+  Partial<Pick<AttendanceRecord, 'startPM' | 'endAM' | 'fieldTrip'>>;
 
-/** 질병결석에 진료확인서·처방전 등 근거 서류가 필요한가: 3일 이상이거나 시험 기간에 걸치면 필요 */
+/**
+ * 질병결석에 진료확인서·처방전 등 근거 서류가 필요한가: 3일 이상이거나 시험 기간에 걸치면 필요.
+ * 첫날 조퇴·마지막 날 지각은 결석한 날이 아니므로 세지 않는다.
+ */
 export function illnessNeedsEvidence(r: DocInput, ctx: DocContext = NO_CONTEXT): boolean {
   if (r.kind !== '질병' || r.status !== '결석') return false;
-  if (countSchoolDays(r.startDate, r.endDate, ctx.holidays) >= 3) return true;
-  return ctx.exams.some((e) => rangesOverlap(r.startDate, r.endDate, e.start, e.end));
+  const half = halfDays(r);
+  const full = countSchoolDays(r.startDate, r.endDate, ctx.holidays) - half.filter((d) => isSchoolDay(d, ctx.holidays)).length;
+  if (full >= 3) return true;
+  const from = half.includes(r.startDate) ? addDays(r.startDate, 1) : r.startDate;
+  const to = half.includes(r.endDate) ? addDays(r.endDate, -1) : r.endDate;
+  return from <= to && ctx.exams.some((e) => rangesOverlap(from, to, e.start, e.end));
 }
 
 /** 출결 상황·종류·사유(와 질병결석 기간)에 따라 기본 필요서류 목록을 만든다. */
@@ -70,6 +78,32 @@ export function docTemplate(r: DocInput, ctx: DocContext = NO_CONTEXT): DocSpec[
     case '미인정':
       return [{ key: 'check:student-sign', label: '출력물 학생 서명', required: true }];
   }
+}
+
+/** 저장 전에 상황·종류에 맞지 않는 필드를 정리한다. */
+export function cleanRecord(r: AttendanceRecord): AttendanceRecord {
+  const out: AttendanceRecord = { ...r };
+  if (out.status !== '결석') out.endDate = out.startDate;
+  if (out.status !== '결과') delete out.periods;
+  // 여러 날 결석은 첫날 조퇴(startPM)·마지막 날 지각(endAM)이 될 수 있다. 예전 체험학습 기록의 fieldTrip 값은 여기로 옮긴다.
+  const multi = out.status === '결석' && out.startDate !== out.endDate;
+  const pm = multi && startsPM(out);
+  const am = multi && endsAM(out);
+  if (pm) out.startPM = true;
+  else delete out.startPM;
+  if (am) out.endAM = true;
+  else delete out.endAM;
+  if (!(out.status === '지각' || am)) delete out.lateUntil;
+  if (!(out.status === '조퇴' || pm)) delete out.leaveFrom;
+  if (out.kind !== '출석인정') delete out.reason;
+  if (out.reason !== '법정감염병') delete out.illness;
+  if (out.reason !== '경조사') delete out.familyEvent;
+  if (out.reason !== '체험학습') delete out.fieldTrip;
+  else if (out.fieldTrip && ('startPM' in out.fieldTrip || 'endAM' in out.fieldTrip)) {
+    const { startPM: _s, endAM: _e, ...rest } = out.fieldTrip;
+    out.fieldTrip = rest;
+  }
+  return out;
 }
 
 export function isCustomDoc(doc: DocItem): boolean {
@@ -103,16 +137,28 @@ export function missingDocs(r: AttendanceRecord): DocItem[] {
 
 // ─── 일수 계산 ─────────────────────────────────────────────
 
-/** 여러 날 결석으로 기록된 체험학습에서 반일로 처리되는 날 (첫날 오후부터, 마지막 날 오전까지) */
-export function halfDays(r: AttendanceRecord): DateStr[] {
-  if (r.status !== '결석' || r.startDate === r.endDate || !r.fieldTrip) return [];
+type HalfInput = Pick<AttendanceRecord, 'status' | 'startDate' | 'endDate'> & Partial<Pick<AttendanceRecord, 'startPM' | 'endAM' | 'fieldTrip'>>;
+
+/** 여러 날 결석의 첫날은 조퇴인가 (예전 체험학습 기록은 fieldTrip 에 있다) */
+export function startsPM(r: HalfInput): boolean {
+  return !!(r.startPM ?? r.fieldTrip?.startPM);
+}
+
+/** 여러 날 결석의 마지막 날은 지각인가 */
+export function endsAM(r: HalfInput): boolean {
+  return !!(r.endAM ?? r.fieldTrip?.endAM);
+}
+
+/** 여러 날 결석 기록에서 반일로 처리되는 날 (첫날 조퇴, 마지막 날 지각) */
+export function halfDays(r: HalfInput): DateStr[] {
+  if (r.status !== '결석' || r.startDate === r.endDate) return [];
   const days: DateStr[] = [];
-  if (r.fieldTrip.startPM) days.push(r.startDate);
-  if (r.fieldTrip.endAM) days.push(r.endDate);
+  if (startsPM(r)) days.push(r.startDate);
+  if (endsAM(r)) days.push(r.endDate);
   return days;
 }
 
-/** 그날의 실제 출결 상황. 체험학습 첫날 오후부터는 조퇴, 마지막 날 오전까지는 지각. */
+/** 그날의 실제 출결 상황. 여러 날 결석의 첫날 조퇴, 마지막 날 지각. */
 export function statusOn(r: AttendanceRecord, date: DateStr): Status {
   if (halfDays(r).includes(date)) return date === r.startDate ? '조퇴' : '지각';
   return r.status;

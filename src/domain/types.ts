@@ -71,9 +71,9 @@ export interface IllnessInfo {
 export interface FieldTripInfo {
   abroad: boolean;
   guardianAccompanied: boolean;
-  /** 여러 날 체험학습에서 첫날은 오후부터 (첫날 인정조퇴, 0.5일) */
+  /** 예전 기록: 여러 날 체험학습의 첫날 오후부터. 지금은 AttendanceRecord.startPM 에 둔다 (rules.startsPM 이 둘 다 읽는다) */
   startPM?: boolean;
-  /** 여러 날 체험학습에서 마지막 날은 오전까지 (마지막 날 인정지각, 0.5일) */
+  /** 예전 기록: 여러 날 체험학습의 마지막 날 오전까지. 지금은 AttendanceRecord.endAM 에 둔다 */
   endAM?: boolean;
 }
 
@@ -87,11 +87,18 @@ export interface AttendanceRecord extends Stamped {
   startDate: DateStr;
   /** 결석은 기간 입력 가능. 지각·조퇴·결과는 startDate 와 같다. */
   endDate: DateStr;
+  /**
+   * 여러 날 결석의 첫날은 조퇴 (예: 아파서 조퇴 → 다음 날부터 결석). 그날 몇 교시부터는 leaveFrom.
+   * 하나의 기록이라 서류도 한 벌이다. 나이스·통계에는 그날을 조퇴로 낸다 (rules.statusOn).
+   */
+  startPM?: boolean;
+  /** 여러 날 결석의 마지막 날은 지각 (예: 결석하다 다음 날 늦게 등교). 그날 몇 교시까지는 lateUntil */
+  endAM?: boolean;
   /** 결과일 때 해당 교시 */
   periods?: number[];
-  /** 지각: 몇 교시까지 빠졌는지 (0 = 조회만). 체험학습 마지막 날 오전까지도 여기에 */
+  /** 지각: 몇 교시까지 빠졌는지 (0 = 조회만). 여러 날 결석의 마지막 날 지각(endAM)도 여기에 */
   lateUntil?: number;
-  /** 조퇴: 몇 교시부터 빠졌는지. 체험학습 첫날 오후부터도 여기에 */
+  /** 조퇴: 몇 교시부터 빠졌는지. 여러 날 결석의 첫날 조퇴(startPM)도 여기에 */
   leaveFrom?: number;
   illness?: IllnessInfo;
   fieldTrip?: FieldTripInfo;
