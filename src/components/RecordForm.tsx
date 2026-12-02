@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
 import { formatKo, today } from '../domain/calendar';
+import { findContinuation } from '../domain/continuation';
 import {
   applicationDeadline,
+  cleanRecord,
   computeWarnings,
+  endsAM,
+  startsPM,
   type DocContext,
   fieldTripCumulative,
   fieldTripDays,
@@ -12,7 +16,7 @@ import {
 } from '../domain/rules';
 import { APPROVED_REASONS, FAMILY_EVENTS, KINDS, STATUSES, type AttendanceRecord, type DocItem } from '../domain/types';
 import { newId, useStore } from '../store';
-import { KindGuide, Modal, PeriodPicker, recordDates, recordTitle, sortStudents } from './common';
+import { KindGuide, kindLabel, Modal, PeriodPicker, recordDates, recordTitle, sortStudents } from './common';
 
 const PERIODS = [1, 2, 3, 4, 5, 6, 7];
 
@@ -31,24 +35,19 @@ function blankRecord(studentId: string, date: string, ctx: DocContext, prefill?:
   return { ...base, docs: rebuildDocs([], { ...base, reason: base.kind === '출석인정' ? base.reason : undefined }, ctx) };
 }
 
-/** 저장 전에 상황·종류에 맞지 않는 필드를 정리한다. */
-export function clean(r: AttendanceRecord): AttendanceRecord {
-  const out: AttendanceRecord = { ...r };
-  if (out.status !== '결석') out.endDate = out.startDate;
-  if (out.status !== '결과') delete out.periods;
-  // 지각·조퇴 교시. 여러 날 체험학습은 첫날 오후부터(조퇴)·마지막 날 오전까지(지각)에 쓴다.
-  const multiTrip = out.reason === '체험학습' && out.status === '결석' && out.startDate !== out.endDate;
-  if (!(out.status === '지각' || (multiTrip && out.fieldTrip?.endAM))) delete out.lateUntil;
-  if (!(out.status === '조퇴' || (multiTrip && out.fieldTrip?.startPM))) delete out.leaveFrom;
-  if (out.kind !== '출석인정') delete out.reason;
-  if (out.reason !== '법정감염병') delete out.illness;
-  if (out.reason !== '경조사') delete out.familyEvent;
-  if (out.reason !== '체험학습') delete out.fieldTrip;
-  else if (out.fieldTrip && (out.status !== '결석' || out.startDate === out.endDate)) {
-    const { startPM: _s, endAM: _e, ...rest } = out.fieldTrip;
-    out.fieldTrip = rest;
-  }
-  return out;
+export const clean = cleanRecord;
+
+/** 이어지는 기록을 하나로 합칠지 묻는 글 */
+export function continuationMessage(existing: AttendanceRecord, merged: AttendanceRecord): string {
+  const kindChanged = existing.kind !== merged.kind || existing.reason !== merged.reason;
+  return [
+    `${recordDates(existing)} ${recordTitle(existing)} 기록과 이어져요. 하나로 합칠까요?`,
+    `→ ${recordDates(merged)} ${recordTitle(merged)}`,
+    '',
+    '서류는 한 벌로 합쳐지고, 나이스에는 날짜별로 조퇴·결석·지각이 나뉘어 들어가요.',
+    ...(kindChanged ? [`종류는 결석 기록을 따라요: ${kindLabel(merged)}`] : []),
+    '[취소]를 누르면 따로 기록해요.',
+  ].join('\n');
 }
 
 export function RecordForm({
@@ -82,9 +81,12 @@ export function RecordForm({
       if (next.status !== '결석') next.endDate = next.startDate;
       if (next.endDate < next.startDate) next.endDate = next.startDate;
       // 질병결석은 기간(3일 이상·시험 기간)에 따라 필요서류가 달라지므로 날짜가 바뀌어도 다시 만든다.
-      if (patch.status || patch.kind || 'reason' in patch || patch.startDate || patch.endDate) {
+      // 첫날 조퇴·마지막 날 지각은 결석일에서 빠지므로 (3일 규칙) 이것도 다시 만든다.
+      const halfChanged = 'startPM' in patch || 'endAM' in patch;
+      if (patch.status || patch.kind || 'reason' in patch || patch.startDate || patch.endDate || halfChanged) {
         next.docs = rebuildDocs(d.docs, { ...next, reason: next.kind === '출석인정' ? next.reason : undefined }, docContext, {
-          resetRequired: next.kind === '질병' && (patch.startDate !== undefined || patch.endDate !== undefined || !!patch.kind || !!patch.status),
+          resetRequired:
+            next.kind === '질병' && (patch.startDate !== undefined || patch.endDate !== undefined || !!patch.kind || !!patch.status || halfChanged),
         });
       }
       return next;
@@ -110,14 +112,23 @@ export function RecordForm({
     if (draft.kind === '출석인정' && !draft.reason) return setError('출석인정 세부 사유를 선택하세요.');
     const isTripDraft = draft.kind === '출석인정' && draft.reason === '체험학습';
     const c = clean(draft);
-    const needLate = c.status === '지각' || (c.status === '결석' && c.fieldTrip?.endAM && c.startDate !== c.endDate);
-    const needLeave = c.status === '조퇴' || (c.status === '결석' && c.fieldTrip?.startPM && c.startDate !== c.endDate);
+    const needLate = c.status === '지각' || (c.status === '결석' && endsAM(c));
+    const needLeave = c.status === '조퇴' || (c.status === '결석' && startsPM(c));
     if (c.reason === '경조사' && !c.familyEvent) return setError('경조사 종류를 고르세요.');
     if (c.status === '결과' && !c.periods?.length) return setError('결과 교시(빠진 교시)를 고르세요.');
     if (needLate && c.lateUntil === undefined) return setError('지각 교시(몇 교시까지 빠졌는지)를 고르세요.');
     if (needLeave && c.leaveFrom === undefined) return setError('조퇴 교시(몇 교시부터 빠졌는지)를 고르세요.');
     if (!isTripDraft && !draft.memo.trim()) return setError('상세 사유를 입력하세요 (예: 감기, 생리통).');
     const cleaned = clean(draft);
+    // 어제 조퇴 → 오늘 결석, 어제까지 결석 → 오늘 지각: 하나로 합칠지 묻는다 (서류 한 벌)
+    if (isNew && ids.length === 1) {
+      const cont = findContinuation(state.records, { ...cleaned, studentId: ids[0] }, holidays, docContext);
+      if (cont && confirm(continuationMessage(cont.existing, cont.merged))) {
+        update((s) => ({ ...s, records: s.records.map((r) => (r.id === cont.existing.id ? cont.merged : r)) }));
+        onClose();
+        return;
+      }
+    }
     update((s) => {
       if (!isNew) return { ...s, records: s.records.map((r) => (r.id === cleaned.id ? cleaned : r)) };
       const created = ids.map((studentId, i) => ({ ...cleaned, id: i === 0 ? cleaned.id : newId(), studentId }));
@@ -274,6 +285,23 @@ export function RecordForm({
           </section>
         )}
 
+        {draft.status === '결석' && draft.endDate > draft.startDate && (
+          <section>
+            <div className="row">
+              <label className="check">
+                <input type="checkbox" checked={startsPM(draft)} onChange={(e) => set({ startPM: e.target.checked })} />
+                {isTrip ? '첫날은 오후부터 (인정조퇴, 0.5일)' : '첫날은 조퇴 (조퇴하고 다음 날부터 결석)'}
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={endsAM(draft)} onChange={(e) => set({ endAM: e.target.checked })} />
+                {isTrip ? '마지막 날은 오전까지 (인정지각, 0.5일)' : '마지막 날은 지각 (결석하다 늦게 등교)'}
+              </label>
+            </div>
+            {startsPM(draft) && <PeriodPicker mode="조퇴" label="첫날 몇 교시부터?" value={draft.leaveFrom} onChange={(n) => set({ leaveFrom: n })} />}
+            {endsAM(draft) && <PeriodPicker mode="지각" label="마지막 날 몇 교시까지?" value={draft.lateUntil} onChange={(n) => set({ lateUntil: n })} />}
+          </section>
+        )}
+
         {draft.kind === '출석인정' && draft.reason === '법정감염병' && (
           <section className="row">
             <div>
@@ -326,36 +354,7 @@ export function RecordForm({
                 보호자 동반
               </label>
             </div>
-            {draft.status === '결석' && draft.endDate > draft.startDate ? (
-              <div className="row">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={draft.fieldTrip?.startPM ?? false}
-                    onChange={(e) =>
-                      set({ fieldTrip: { abroad: false, guardianAccompanied: false, ...draft.fieldTrip, startPM: e.target.checked } })
-                    }
-                  />
-                  첫날은 오후부터 (인정조퇴, 0.5일)
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={draft.fieldTrip?.endAM ?? false}
-                    onChange={(e) =>
-                      set({ fieldTrip: { abroad: false, guardianAccompanied: false, ...draft.fieldTrip, endAM: e.target.checked } })
-                    }
-                  />
-                  마지막 날은 오전까지 (인정지각, 0.5일)
-                </label>
-                {draft.fieldTrip?.startPM && (
-                  <PeriodPicker mode="조퇴" label="첫날 몇 교시부터?" value={draft.leaveFrom} onChange={(n) => set({ leaveFrom: n })} />
-                )}
-                {draft.fieldTrip?.endAM && (
-                  <PeriodPicker mode="지각" label="마지막 날 몇 교시까지?" value={draft.lateUntil} onChange={(n) => set({ lateUntil: n })} />
-                )}
-              </div>
-            ) : (
+            {!(draft.status === '결석' && draft.endDate > draft.startDate) && (
               <p className="hint">
                 하루 중 반일(0.5일)은 상황을 <b>지각</b>(오전) 또는 <b>조퇴</b>(오후)로 선택하세요.
               </p>

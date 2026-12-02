@@ -15,7 +15,8 @@ import {
 import { newId, useStore } from '../store';
 import { dayStatus, kindClass, KIND_SHORT, KindGuide, Modal, PeriodPicker, recordDates, sortStudents, studentLabel } from './common';
 import { Icon } from './icons';
-import { clean, RecordForm } from './RecordForm';
+import { clean, continuationMessage, RecordForm } from './RecordForm';
+import { findContinuation } from '../domain/continuation';
 import { RecordItem } from './RecordItem';
 import { TodoCard } from './TodoCard';
 import { FieldTripIntake } from './FieldTripIntake';
@@ -343,7 +344,13 @@ export function QuickEntry({ studentId, date, onClose }: { studentId: string; da
 
   const save = () => {
     if (!draft) return;
-    update((s) => ({ ...s, records: [...s.records, draft] }));
+    // 어제 조퇴 → 오늘 결석, 어제까지 결석 → 오늘 지각: 하나로 합칠지 묻는다 (서류 한 벌)
+    const cont = findContinuation(state.records, draft, holidays, docContext);
+    if (cont && confirm(continuationMessage(cont.existing, cont.merged))) {
+      update((s) => ({ ...s, records: s.records.map((r) => (r.id === cont.existing.id ? cont.merged : r)) }));
+    } else {
+      update((s) => ({ ...s, records: [...s.records, draft] }));
+    }
     onClose();
   };
 
